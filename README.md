@@ -2,166 +2,284 @@
    <img src="docs/images/logo.png" alt="Caliph Auction Logo" width="200" />
 </div>
 
-# Caliph Auction (Backend)
+# Caliph Auction Backend
 
-リアルタイム *ペニーオークション型* アプリケーションの **バックエンド API / SignalR Hub / バッチ処理** を提供する .NET 10 (ASP.NET Core) サービスです。
+## 免責事項
 
-- 言語 / ランタイム: .NET 10 (preview)
-- Web フレームワーク: ASP.NET Core Minimal Hosting
-- DB: PostgreSQL (EF Core 10 + Npgsql)
-- Realtime: SignalR Hub (`/auctionHub`)
-- 認証: JWT (対外連携用 ExternalPaymentJwt も別管理)
-- 永続化: EF Core + コードファーストマイグレーション
-- 非同期処理: HostedService (AutoBid / AuctionTopUp)
-- エラーハンドリング: カスタム例外 `CaliphException` + ミドルウェア
+本プロジェクトは、過去に詐欺目的で運営されていたペニーオークションサイトの再現です。このコードベース上での実装は研究・教育目的であり、実際の金銭のやり取りは発生しません。本バックエンドを実際の決済システムと連携させて商用利用することは禁止されています。
 
-## サイト URL
+## 概要
 
-本番サイト: **https://www.caliphauction.com/**  
-（デプロイ状況 / メンテナンスにより一時的にアクセスできない場合があります）
+.NET 10 (ASP.NET Core) で構築されたペニーオークション型リアルタイムアプリケーションの REST API サーバ。SignalR Hub による低遅延な入札更新ブロードキャスト、EF Core コードファーストマイグレーション、複数の HostedService による非同期バックグラウンド処理を備えます。本番サイト: https://www.caliphauction.com/
 
-| 機能 | 説明 |
+## 関連リポジトリ
+
+| 名前 | リンク | 役割 / 概要 |
+|------|--------|-------------|
+| Frontend | https://github.com/xm-i/CaliphAuctionFront | SPA / Vue3 / SignalR クライアント |
+| Backend (本リポジトリ) | https://github.com/xm-i/CaliphAuctionBackend | REST API / 入札 BOT / SignalR Hub |
+| Infrastructure | https://github.com/xm-i/CaliphAuctionInfrastructure | IaC / CI/CD / 環境構築スクリプト |
+
+※ ライセンスはいずれも「ソース公開 (再頒布不可)」ポリシーに準拠（各 README を参照）。
+
+## 技術要件
+
+| 項目 | バージョン |
+|------|-----------|
+| .NET SDK | 10.0 |
+| PostgreSQL | 15+ |
+
+## 主要技術スタック
+
+| 分類 | 技術 |
 |------|------|
-| ユーザー管理 | 登録 / ログイン / ロックアウト / パスワードハッシュ + ソルト |
-| JWT 認証 | アクセストークン発行・検証 (Issuer/Key/ExpireMinutes 設定) |
-| オークション | 時間延長型。最低残り秒数下回る入札で残り時間延長 (設定値参照) |
-| 入札 (Bid) | SignalR 経由リアルタイム更新。最高額/残秒数を Hub ブロードキャスト |
-| ポイント管理 | 付与 / 消費 / ロット管理 / 取引エントリ (PointTransaction / Entries / Lots) |
-| 自動入札 (AutoBid) | HostedService により間隔監視・投入キュー制御 |
-| 付与キャンペーン | Registration Bonus など設定駆動 (Points.RegistrationBonus) |
-| 通知 | DB 永続化 (Notification) / 将来的なプッシュ配信基盤前提 |
-| 失敗ログイン追跡 | IP / ユーザ別失敗回数でロックアウト条件評価 |
+| フレームワーク | ASP.NET Core 10 (Minimal Hosting) |
+| 言語 | C# 13 / .NET 10 |
+| ORM | Entity Framework Core 10 + Npgsql |
+| データベース | PostgreSQL 15+ |
+| リアルタイム通信 | ASP.NET Core SignalR |
+| 認証 | JWT Bearer (Microsoft.AspNetCore.Authentication.JwtBearer 10) |
+| バックグラウンド処理 | IHostedService (AutoBid / AuctionTopUp) |
+| API ドキュメント | Microsoft.AspNetCore.OpenApi (開発環境のみ) |
 
-## スクリーンショット
+## 核心機能
 
-![list](docs/images/home.png)
+### リアルタイム入札更新
 
-## リポジトリ構成
+`Hubs/AuctionHub.cs` が SignalR Hub エンドポイント (`/auctionHub`) を公開します。入札発生時にサーバ側で `ReceiveBidUpdate` イベントをブロードキャストし、オークション終了時に `ReceiveAuctionClosed` を送信します。クライアントは `SetVisibleItems` メッセージで表示中アイテム ID 群を送信でき、サーバ側でブロードキャスト対象を最適化します。
 
-| 名前                    | リンク                                                      | 役割 / 概要                       |
-| ----------------------- | ----------------------------------------------------------- | --------------------------------- |
-| Frontend (本リポジトリ) | https://github.com/xm-i/CaliphAuctionFront          | SPA / Vue3 / SignalR クライアント |
-| Backend                 | https://github.com/xm-i/CaliphAuctionBackend        | REST API / 入札 BOT / SignalR Hub |
-| Infrastructure          | https://github.com/xm-i/CaliphAuctionInfrastructure | IaC / CI/CD / 環境構築スクリプト  |
+### 自動入札 (AutoBid) HostedService
 
-## プロジェクト構成 (抜粋)
+`Services/Background/AutoBidCoordinatorService.cs` が定期的に入札キューを監視し、設定値 (`AutoBid` セクション) に基づいてボット入札を制御します。`BotUserCache` によりボット ユーザ情報を起動時にメモリキャッシュします。
 
-```
-CaliphAuctionBackend/
-  Data/
-    CaliphDbContext.cs            # DbContext + タイムスタンプ管理
-    Migrations/ (生成後)          # EF Core マイグレーション
-  Middleware/
-    CaliphExceptionHandlingMiddleware.cs
-  Services/
-    Background/                   # HostedService 実装
-    Implementations/              # ドメインサービス (属性で自動 DI 登録)
-    Infrastructure/               # 設定クラス / オプション
-  Hubs/
-    AuctionHub.cs                 # SignalR Hub (リアルタイム入札)
-  Models/                         # エンティティ
-  Utils/                          # セキュリティユーティリティ等
-  Program.cs                      # エントリ / DI / パイプライン
-appsettings.json
-appsettings.Development.json      # 開発時 SQL ログレベル緩和
-```
+### オークション時間延長ロジック
 
----
+残り秒数が設定閾値 (`Auction:ExtendThresholdSeconds`) を下回る入札に対して残り時間を延長します。延長量 (`Auction:ExtendSeconds`) はアプリケーション設定で制御されます。
 
-## 起動 / 開発
+### ポイント管理
 
-### 1. 依存関係
+PointTransaction / PointTransactionEntry / PointBalanceLot の 3 層構造でポイントの付与・消費・ロット管理を行います。キャンペーン (登録ボーナス等) は設定駆動で追加可能です。
 
-- .NET 10 SDK (preview)
-- PostgreSQL 15+ (ローカルコンテナ可)
+### 認証とセキュリティ
 
-例 (Docker で DB):
+パスワードは PBKDF2 ベースのソルト付きハッシュで保存します (`Utils/SecurityUtils.cs`)。JWT 署名検証 (Issuer / SymmetricSecurityKey)、フォールバックポリシーによる全エンドポイントの認証必須化、ログイン失敗回数の DB 記録による IP ブルートフォース対策を実装しています。
 
-```bash
-docker run -d --name caliph-pg -p 5432:5432 \
-  -e POSTGRES_PASSWORD=caliph -e POSTGRES_USER=caliph -e POSTGRES_DB=caliph postgres:15
-```
+### カスタム例外ハンドリング
 
-### 2. 環境変数 (最低限)
-
-| 変数 | 目的 |
-|------|------|
-| ASPNETCORE_ENVIRONMENT | Development / Production |
-| ConnectionStrings__DefaultConnection | PostgreSQL 接続文字列 |
-| Jwt__Key | JWT 署名キー (十分な長さ) |
-| Jwt__Issuer | 発行者名 |
-| ExternalPaymentJwt__Key | 外部決済トークン用キー |
-| Cors__AllowedOrigins | CORS オリジン (カンマ区切り) |
-
-### 3. 実行
-
-```bash
-dotnet restore
-dotnet build
-dotnet run --project CaliphAuctionBackend/CaliphAuctionBackend.csproj
-```
-
-開発用 HTTPS ポートは `https://localhost:5000` (launchSettings で固定)。
-
----
-
-## マイグレーション
-
-本番サーバーに SDK を置かない方針 → 通常は CI でバイナリ生成 or 手動 SQL。現状ワークフローでは *マイグレーション バンドル* を生成していません (運用: DDL 手動管理)。
-
-ローカルでマイグレーション追加例:
-
-```bash
-dotnet tool install --global dotnet-ef --version 10.0.0-preview.7.*
-dotnet ef migrations add AddSomething \
-  --project CaliphAuctionBackend/CaliphAuctionBackend.csproj \
-  --startup-project CaliphAuctionBackend/CaliphAuctionBackend.csproj
-# SQL スクリプト出力
-dotnet ef migrations script -o diff.sql
-```
-
----
-
-## エラーハンドリング
-
-`CaliphException` をスローすると `StatusCode` に応じた JSON:
+`CaliphException` サブクラス (ValidationCaliphException, AuthenticationFailedCaliphException 等) をスローすると、`CaliphExceptionHandlingMiddleware` が一貫した JSON レスポンスに変換します。
 
 ```json
 { "error": "<message>", "status": 400 }
 ```
 
-未処理例外は 500 (Development のみ詳細メッセージ)。
+未処理例外は 500 を返します (Development 環境のみ詳細メッセージ付与)。
 
----
-## CORS
+## スクリーンショット
 
-`Cors:AllowedOrigins` 配列がポリシー `DefaultCorsPolicy` に反映。Credentials 許可 (`AllowCredentials`) のため `*` ワイルドカード不可。GitHub Actions の Production 生成時に環境変数から埋込。
+![list](docs/images/home.png)
 
----
+## アーキテクチャ
+
+### リクエストパイプライン
+
+```
+HTTP リクエスト
+    ↓
+ForwardedHeaders ミドルウェア (リバースプロキシ対応)
+    ↓
+CORS ポリシー (DefaultCorsPolicy)
+    ↓
+Authentication / Authorization
+    ↓
+RequestLoggingMiddleware
+    ↓
+CaliphExceptionHandlingMiddleware
+    ↓
+Controller / Hub エンドポイント
+    ├─ Controllers/           (REST API)
+    └─ Hubs/AuctionHub.cs     (SignalR)
+```
+
+### サービス層
+
+```
+Controllers (HTTP 受付)
+    ↓
+Services/Implementations/     (ドメインロジック、属性ベース自動 DI 登録)
+    ↓
+Data/CaliphDbContext.cs        (EF Core / Npgsql)
+    ↓
+PostgreSQL
+```
+
+### バックグラウンド処理
+
+```
+IHostedService
+    ├─ AuctionTopUpService       (オークション補充・状態管理)
+    └─ AutoBidCoordinatorService (ボット入札キュー制御)
+```
+
+### ファイル構成
+
+```
+CaliphAuctionBackend/
+  Controllers/
+    AuctionController.cs         # オークション一覧・詳細・入札 API
+    UserController.cs            # 認証・ユーザ登録 API
+    PointsController.cs          # ポイント残高・チャージ API
+    PurchasesController.cs       # 購入履歴 API
+    MyPageController.cs          # マイページ情報 API
+    External/                    # 外部決済連携 Controller 群
+
+  Data/
+    CaliphDbContext.cs            # DbContext・タイムスタンプ自動設定
+    Migrations/                  # EF Core マイグレーションファイル
+
+  Hubs/
+    AuctionHub.cs                # SignalR Hub (入札イベント管理)
+
+  Middleware/
+    CaliphExceptionHandlingMiddleware.cs
+    RequestLoggingMiddleware.cs
+
+  Models/                        # EF Core エンティティ
+    BaseEntity.cs                # 共通タイムスタンプ基底クラス
+    AuctionItem.cs
+    Bid.cs
+    User.cs
+    PointTransaction.cs
+    ...
+
+  Services/
+    Background/                  # IHostedService 実装
+    Implementations/             # ドメインサービス (自動 DI 登録)
+    Interfaces/                  # サービスインタフェース定義
+    Infrastructure/              # 設定オプションクラス群
+
+  Dtos/                          # API 入出力 DTO
+  Exceptions/                    # CaliphException サブクラス群
+  Utils/
+    SecurityUtils.cs             # パスワードハッシュ / JWT 生成
+    MathUtils.cs
+    Attributes/                  # DI 自動登録属性
+
+  Program.cs                     # エントリポイント・DI・パイプライン構成
+appsettings.json
+```
+
+## セットアップ手順
+
+### 1. リポジトリのクローンと依存解決
+
+```bash
+git clone https://github.com/xm-i/CaliphAuctionBackend.git
+cd CaliphAuctionBackend
+dotnet restore
+```
+
+### 2. データベースの準備
+
+PostgreSQL 15+ が必要です。Docker を使用する場合:
+
+```bash
+docker run -d --name caliph-pg -p 5432:5432 \
+  -e POSTGRES_PASSWORD=caliph \
+  -e POSTGRES_USER=caliph \
+  -e POSTGRES_DB=caliph \
+  postgres:15
+```
+
+### 3. 環境変数の設定
+
+`appsettings.Development.json` を作成し、以下を設定してください:
+
+```json
+{
+  "ConnectionStrings": {
+    "DefaultConnection": "Host=localhost;Database=caliph;Username=caliph;Password=caliph"
+  },
+  "Jwt": {
+    "Key": "<32 文字以上の署名キー>",
+    "Issuer": "CaliphAuction",
+    "ExpireMinutes": 60
+  },
+  "ExternalPaymentJwt": {
+    "Key": "<外部決済用署名キー>"
+  },
+  "Cors": {
+    "AllowedOrigins": [ "http://localhost:5173" ]
+  }
+}
+```
+
+### 4. マイグレーション適用
+
+```bash
+dotnet tool install --global dotnet-ef
+dotnet ef database update \
+  --project CaliphAuctionBackend/CaliphAuctionBackend.csproj
+```
+
+### 5. 開発サーバの起動
+
+```bash
+dotnet run --project CaliphAuctionBackend/CaliphAuctionBackend.csproj
+```
+
+デフォルトでは `https://localhost:5000` で起動します。OpenAPI ドキュメントは `https://localhost:5000/openapi/v1.json` で参照できます (Development のみ)。
+
+## 環境変数
+
+| キー | 説明 |
+|------|------|
+| `ConnectionStrings:DefaultConnection` | PostgreSQL 接続文字列 |
+| `Jwt:Key` | JWT 署名キー (十分な長さ) |
+| `Jwt:Issuer` | JWT 発行者名 |
+| `Jwt:ExpireMinutes` | JWT 有効期限 (分) |
+| `ExternalPaymentJwt:Key` | 外部決済連携用トークン署名キー |
+| `Cors:AllowedOrigins` | 許可オリジン配列 (`AllowCredentials` のため `*` 不可) |
+| `Auction:ExtendThresholdSeconds` | 時間延長が発動する残り秒数閾値 |
+| `Auction:ExtendSeconds` | 延長秒数 |
+| `AutoBid:*` | 自動入札間隔・キュー制御設定 |
+| `Points:RegistrationBonus` | 登録時付与ポイント数 |
+
+## マイグレーション
+
+本番サーバに SDK を配置しない運用方針のため、DDL は手動管理です。
+
+ローカルでのマイグレーション追加とスクリプト出力:
+
+```bash
+dotnet ef migrations add AddSomething \
+  --project CaliphAuctionBackend/CaliphAuctionBackend.csproj
+dotnet ef migrations script -o diff.sql
+```
+
 ## デプロイ (GitHub Actions)
+
 ワークフロー: `.github/workflows/build-publish.yml`
-1. Build (Release) → Publish (`/p:UseAppHost=false`)
-2. `appsettings.Production.json` を Secrets/Vars で生成
-3. アーカイブ `app.tar.gz` アーティファクト化
-4. SSH 経由で `DEPLOY_PATH/releases/<timestamp>` へ展開 → `current` シンボリックリンク切り替え
-5. systemd ユニット (存在時) 再起動
 
-必要 Secrets:
-- `DB_CONNECTION`, `JWT_KEY`, `EXTERNAL_JWT_KEY`, `SSH_KEY`
-必要 Envs (Environment Vars):
-- `CORS_ALLOWED_ORIGINS`
+1. `dotnet publish` (Release / `UseAppHost=false`)
+2. Secrets / Variables から `appsettings.Production.json` を生成
+3. `app.tar.gz` としてアーティファクト化
+4. SSH 経由で `DEPLOY_PATH/releases/<timestamp>` に展開し `current` シンボリックリンクを切り替え
+5. systemd ユニットを再起動
 
----
+必要 Secrets: `DB_CONNECTION`, `JWT_KEY`, `EXTERNAL_JWT_KEY`, `SSH_KEY`
+必要 Variables: `CORS_ALLOWED_ORIGINS`
+
 ## セキュリティ上の注意
-- JWT 秘密鍵は必ず Secrets / Vault 管理
-- 自動マイグレーションは本番で無効 (手動 DDL 運用)
-- 失敗ログイン記録で IP ブルートフォース軽減
-- SQL ログは本番で抑制 (情報漏えいリスク低減)
 
----
+- JWT 秘密鍵は必ず Secrets / Vault で管理し、設定ファイルにハードコードしない
+- 自動マイグレーション (`Database.MigrateAsync`) は本番環境で実行しない
+- `Cors:AllowedOrigins` に `*` ワイルドカードは使用不可 (`AllowCredentials` と非互換)
+- SQL ログは本番環境で抑制する (接続文字列・クエリの漏えい防止)
+- `ForwardedHeaders` ミドルウェアの `KnownProxies` にはリバースプロキシ IP のみを登録する
+
 ## ライセンス
 
-このリポジトリは「ソースコード閲覧・学習目的での公開」であり、一般的な OSS ライセンス (MIT / Apache など) ではありません。いわゆる _Source-Available_ ポリシーです。
+このリポジトリは「ソースコード閲覧・学習目的での公開」であり、一般的な OSS ライセンス (MIT / Apache など) ではありません。いわゆる Source-Available ポリシーです。
 
 ### 許可される行為
 
@@ -184,18 +302,18 @@ dotnet ef migrations script -o diff.sql
 
 将来的に OSS ライセンスへ移行する場合は明示的に本節を置き換えます。それまでは本記述が優先します。
 
----
 ## クイック参照
+
 | 領域 | ファイル |
 |------|----------|
-| エントリポイント | `Program.cs` |
+| エントリポイント・DI 構成 | `Program.cs` |
 | 例外ハンドラ | `Middleware/CaliphExceptionHandlingMiddleware.cs` |
 | DbContext | `Data/CaliphDbContext.cs` |
-| JWT 設定 | `appsettings.json (Jwt.*)` |
-| Realtime Hub | `Hubs/AuctionHub.cs` |
-| Hosted Services | `Services/Background/*` |
-| ドメインサービス例 | `Services/Implementations/UserService.cs` |
+| JWT 設定 | `appsettings.json` (`Jwt.*`) |
+| SignalR Hub | `Hubs/AuctionHub.cs` |
+| バックグラウンドサービス | `Services/Background/` |
+| セキュリティユーティリティ | `Utils/SecurityUtils.cs` |
+| 入札サービス | `Services/Implementations/BidService.cs` |
 
----
 ## 問い合わせ
 改善提案 / バグ報告は Issue へ。重大なセキュリティ懸念は公開前に直接連絡してください。
