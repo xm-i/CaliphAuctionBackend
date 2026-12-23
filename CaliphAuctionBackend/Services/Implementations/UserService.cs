@@ -124,6 +124,7 @@ namespace CaliphAuctionBackend.Services.Implementations {
 
 		/// <summary>
 		///     指定されたメールアドレス or ユーザーID とパスワードでログインし、認証に成功した場合、JWTトークンとユーザー情報を返す
+		///     アカウントの有無を推測されないよう、該当ユーザーがいない場合も失敗の記録とハッシュ計算を行う
 		/// </summary>
 		/// <param name="loginDto">ログイン情報を含むDTO</param>
 		/// <param name="ipAddress">ログイン試行を行っているクライアントのIPアドレス</param>
@@ -146,6 +147,10 @@ namespace CaliphAuctionBackend.Services.Implementations {
 			}
 
 			if (user is null) {
+				SecurityUtils.HashPassword(loginDto.Password, SecurityUtils.GenerateSalt(), this.Pepper);
+				this.AddFailedLoginAttempt(loginDto, ipAddress);
+				await this._dbContext.SaveChangesAsync();
+				await transaction.CommitAsync();
 				throw new AuthenticationFailedCaliphException("Invalid userId/email or password.");
 			}
 
@@ -187,10 +192,7 @@ namespace CaliphAuctionBackend.Services.Implementations {
 			} catch (CaliphException) {
 				user.FailedLoginCount++;
 				user.LastFailedLoginAt = DateTime.UtcNow;
-				var attemptedIdentifier = !string.IsNullOrWhiteSpace(loginDto.Email)
-					? loginDto.Email
-					: $"user:{loginDto.UserId}";
-				this._dbContext.FailedLoginAttempts.Add(new() { Email = attemptedIdentifier!, IpAddress = ipAddress, AttemptedAt = DateTime.UtcNow });
+				this.AddFailedLoginAttempt(loginDto, ipAddress);
 				throw;
 			} finally {
 				await this._dbContext.SaveChangesAsync();
@@ -201,6 +203,18 @@ namespace CaliphAuctionBackend.Services.Implementations {
 		public async Task<UserSummaryDto?> GetByIdAsync(int userId) {
 			var user = await this._dbContext.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId && !u.IsDeleted);
 			return user == null ? null : new UserSummaryDto { Id = user.Id, Email = user.Email, Username = user.Username, IsPreRegistered = user.IsPreRegistered };
+		}
+
+		/// <summary>
+		///     ログイン失敗を記録対象に追加する。保存は呼び出し元で行う。
+		/// </summary>
+		/// <param name="loginDto">ログイン情報を含むDTO</param>
+		/// <param name="ipAddress">ログイン試行を行っているクライアントのIPアドレス</param>
+		private void AddFailedLoginAttempt(LoginDto loginDto, string ipAddress) {
+			var attemptedIdentifier = !string.IsNullOrWhiteSpace(loginDto.Email)
+				? loginDto.Email
+				: $"user:{loginDto.UserId}";
+			this._dbContext.FailedLoginAttempts.Add(new() { Email = attemptedIdentifier, IpAddress = ipAddress, AttemptedAt = DateTime.UtcNow });
 		}
 
 		private async Task ValidateUsernameAsync(string username) {

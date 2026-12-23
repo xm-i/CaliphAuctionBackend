@@ -2,6 +2,7 @@ using CaliphAuctionBackend.Data;
 using CaliphAuctionBackend.Models;
 using CaliphAuctionBackend.Services.Implementations;
 using CaliphAuctionBackend.Services.Interfaces;
+using CaliphAuctionBackend.Utils;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -14,6 +15,8 @@ namespace CaliphAuctionBackend.Tests.Infrastructure;
 public sealed class DatabaseFixture : IAsyncLifetime {
 	private const string DefaultConnectionString = "Host=localhost;Port=5432;Database=caliph_test;Username=caliph;Password=caliph";
 
+	private const string PasswordPepper = "test-pepper";
+
 	private readonly ServiceProvider _provider;
 
 	/// <summary>
@@ -22,7 +25,13 @@ public sealed class DatabaseFixture : IAsyncLifetime {
 	public DatabaseFixture() {
 		var connectionString = Environment.GetEnvironmentVariable("TEST_DB_CONNECTION") ?? DefaultConnectionString;
 		var configuration = new ConfigurationBuilder()
-			.AddInMemoryCollection(new Dictionary<string, string?> { ["Auction:MinimumEndTimeSeconds"] = MinimumEndTimeSeconds.ToString() })
+			.AddInMemoryCollection(new Dictionary<string, string?> {
+				["Auction:MinimumEndTimeSeconds"] = MinimumEndTimeSeconds.ToString(),
+				["Security:PasswordPepper"] = PasswordPepper,
+				["Jwt:Key"] = "test-key-test-key-test-key-test-key-test-key",
+				["Jwt:Issuer"] = "CaliphAuctionBackend.Tests",
+				["Jwt:ExpireMinutes"] = "5"
+			})
 			.Build();
 
 		var services = new ServiceCollection();
@@ -32,6 +41,7 @@ public sealed class DatabaseFixture : IAsyncLifetime {
 		services.AddHttpContextAccessor();
 		services.AddDbContext<CaliphDbContext>(options => options.UseNpgsql(connectionString));
 		services.AddScoped<IAuctionService, AuctionService>();
+		services.AddScoped<IUserService, UserService>();
 		this._provider = services.BuildServiceProvider();
 	}
 
@@ -93,6 +103,22 @@ public sealed class DatabaseFixture : IAsyncLifetime {
 		db.PointBalanceLots.AddRange(lots.Select(x => new PointBalanceLot { UserId = user.Id, UnitPrice = x.UnitPrice, QuantityRemaining = x.Quantity }));
 		await db.SaveChangesAsync();
 		return user.Id;
+	}
+
+	/// <summary>
+	///     ログインできるユーザーを作成する。
+	/// </summary>
+	/// <param name="password">パスワード</param>
+	/// <returns>ユーザー ID とメールアドレス</returns>
+	public async Task<(int Id, string Email)> AddLoginUserAsync(string password) {
+		var userId = await this.AddUserAsync();
+		await using var scope = this.CreateScope();
+		var db = scope.ServiceProvider.GetRequiredService<CaliphDbContext>();
+		var user = await db.Users.SingleAsync(x => x.Id == userId);
+		user.PasswordSalt = SecurityUtils.GenerateSalt();
+		user.PasswordHash = SecurityUtils.HashPassword(password, user.PasswordSalt, PasswordPepper);
+		await db.SaveChangesAsync();
+		return (user.Id, user.Email);
 	}
 
 	/// <summary>
