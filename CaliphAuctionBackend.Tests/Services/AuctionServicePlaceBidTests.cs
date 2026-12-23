@@ -136,6 +136,37 @@ public class AuctionServicePlaceBidTests(DatabaseFixture fixture) {
 	}
 
 	/// <summary>
+	///     状態が開催中のままでも、終了時刻を過ぎた商品へのユーザーの入札は拒否される。
+	/// </summary>
+	/// <param name="secondsSinceEnd">終了してからの秒数</param>
+	[Theory]
+	[InlineData(1)]
+	[InlineData(600)]
+	public async Task RejectsUserBidAfterEndTime(int secondsSinceEnd) {
+		var userId = await this._fixture.AddUserAsync(lots: (1m, 200));
+		var itemId = await this._fixture.AddAuctionItemAsync(TimeSpan.FromSeconds(-secondsSinceEnd));
+
+		await Assert.ThrowsAsync<ValidationCaliphException>(() => this.PlaceBidAsync(userId, itemId, 110));
+
+		await this.AssertNoBidAsync(userId, itemId, 200);
+	}
+
+	/// <summary>
+	///     終了時刻を過ぎた商品に BOT が入札すると、終了時刻が最低残り時間まで延長される。
+	/// </summary>
+	[Fact]
+	public async Task BotBidRevivesItemAfterEndTime() {
+		var botUserId = await this._fixture.AddUserAsync(true);
+		var itemId = await this._fixture.AddAuctionItemAsync(TimeSpan.FromMinutes(-10));
+
+		await this.PlaceBidAsync(botUserId, itemId, 110);
+
+		var item = await this.GetItemAsync(itemId);
+		Assert.Equal(botUserId, item.CurrentHighestBidUserId);
+		Assert.InRange((item.EndTime - DateTime.UtcNow).TotalSeconds, DatabaseFixture.MinimumEndTimeSeconds - 5, DatabaseFixture.MinimumEndTimeSeconds);
+	}
+
+	/// <summary>
 	///     残り時間が最低残り時間を下回る入札では終了時刻が延長される。
 	/// </summary>
 	[Fact]

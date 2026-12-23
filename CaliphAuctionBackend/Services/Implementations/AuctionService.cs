@@ -115,6 +115,7 @@ public class AuctionService(CaliphDbContext dbContext, IConfiguration configurat
 
 	/// <summary>
 	///     入札を行い、ポイントを消費する。
+	///     終了時刻を過ぎた商品には、止まっていたオークションを再開させる BOT だけが入札できる。
 	/// </summary>
 	public async Task PlaceBidAsync(int userId, PlaceBidRequest request, string ipAddress) {
 		await using var transaction = await this._db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
@@ -146,6 +147,10 @@ public class AuctionService(CaliphDbContext dbContext, IConfiguration configurat
 			throw new ValidationCaliphException("User not found.");
 		}
 
+		if (!user.IsBotUser && item.EndTime <= DateTime.UtcNow) {
+			throw new ValidationCaliphException("Auction has already ended.");
+		}
+
 		// 次の入札金額検証
 		var expectedNextAmount = item.CurrentPrice + item.BidIncrement;
 		if (request.BidAmount != expectedNextAmount) {
@@ -175,12 +180,13 @@ public class AuctionService(CaliphDbContext dbContext, IConfiguration configurat
 			throw new ConfigurationCaliphException("Auction:MinimumEndTimeSeconds configuration is missing.");
 		}
 
-		var minimumEndTime = DateTime.UtcNow.AddSeconds(minimumEndTimeSeconds);
+		var now = DateTime.UtcNow;
+		var minimumEndTime = now.AddSeconds(minimumEndTimeSeconds);
 		item.CurrentPrice = request.BidAmount;
 		item.CurrentHighestBidUserId = userId;
 		if (item.EndTime < minimumEndTime) {
-			var span = (item.EndTime - DateTime.UtcNow) / 2;
-			item.EndTime = minimumEndTime.Add(span);
+			var remaining = item.EndTime > now ? item.EndTime - now : TimeSpan.Zero;
+			item.EndTime = minimumEndTime.Add(remaining / 2);
 		}
 
 		await this._db.SaveChangesAsync();
