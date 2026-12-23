@@ -19,6 +19,7 @@
 | Frontend | https://github.com/xm-i/CaliphAuctionFront | SPA / Vue3 / SignalR クライアント |
 | Backend (本リポジトリ) | https://github.com/xm-i/CaliphAuctionBackend | REST API / 入札 BOT / SignalR Hub |
 | Infrastructure | https://github.com/xm-i/CaliphAuctionInfrastructure | IaC / CI/CD / 環境構築スクリプト |
+| Assets | https://github.com/xm-i/CaliphAuctionAssets | 商品画像 / 初期データ SQL |
 
 ※ ライセンスはいずれも「ソース公開 (再頒布不可)」ポリシーに準拠（各 README を参照）。
 
@@ -34,7 +35,7 @@
 | 分類 | 技術 |
 |------|------|
 | フレームワーク | ASP.NET Core 10 (Minimal Hosting) |
-| 言語 | C# 13 / .NET 10 |
+| 言語 | C# (`LangVersion` は `preview`) / .NET 10 |
 | ORM | Entity Framework Core 10 + Npgsql |
 | データベース | PostgreSQL 15+ |
 | リアルタイム通信 | ASP.NET Core SignalR |
@@ -50,11 +51,13 @@
 
 ### 自動入札 (AutoBid) HostedService
 
-`Services/Background/AutoBidCoordinatorService.cs` が定期的に入札キューを監視し、設定値 (`AutoBid` セクション) に基づいてボット入札を制御します。`BotUserCache` によりボット ユーザ情報を起動時にメモリキャッシュします。
+`Services/Background/AutoBidCoordinatorService.cs` が `AutoBid:DiscoveryIntervalSeconds` ごとに終了間近の商品を探し、商品ごとに `AutoBidWorker` を起動してボット入札と終了処理を行います。入札に参加中のボットは `BotParticipantStore` が商品ごとに管理します。`BotUserCache` によりボット ユーザ情報を起動時にメモリキャッシュします。
 
 ### オークション時間延長ロジック
 
-残り秒数が設定閾値 (`Auction:ExtendThresholdSeconds`) を下回る入札に対して残り時間を延長します。延長量 (`Auction:ExtendSeconds`) はアプリケーション設定で制御されます。
+入札時の残り時間が `Auction:MinimumEndTimeSeconds` を下回る場合、残り時間を「`Auction:MinimumEndTimeSeconds` + 入札時の残り時間の半分」に延長します。
+
+終了時刻を過ぎた商品への入札は拒否します。ボットだけは入札でき、サーバ停止などで終了時刻を過ぎたまま残ったオークションを再開させます。
 
 ### ポイント管理
 
@@ -62,17 +65,17 @@ PointTransaction / PointTransactionEntry / PointBalanceLot の 3 層構造でポ
 
 ### 認証とセキュリティ
 
-パスワードは PBKDF2 ベースのソルト付きハッシュで保存します (`Utils/SecurityUtils.cs`)。JWT 署名検証 (Issuer / SymmetricSecurityKey)、フォールバックポリシーによる全エンドポイントの認証必須化、ログイン失敗回数の DB 記録による IP ブルートフォース対策を実装しています。
+パスワードは PBKDF2 ベースのソルト付きハッシュで保存します (`Utils/SecurityUtils.cs`)。JWT 署名検証 (Issuer / SymmetricSecurityKey)、フォールバックポリシーによる全エンドポイントの認証必須化、ログイン失敗 (存在しないアカウントへの試行を含む) の DB 記録による IP ブルートフォース対策を実装しています。
 
 ### カスタム例外ハンドリング
 
 `CaliphException` サブクラス (ValidationCaliphException, AuthenticationFailedCaliphException 等) をスローすると、`CaliphExceptionHandlingMiddleware` が一貫した JSON レスポンスに変換します。
 
 ```json
-{ "error": "<message>", "status": 400 }
+{ "message": "<message>", "status": 400 }
 ```
 
-未処理例外は 500 を返します (Development 環境のみ詳細メッセージ付与)。
+未処理例外は 500 と固定メッセージ `Internal Server Error` を返し、詳細はログにだけ出力します。
 
 ## スクリーンショット
 
@@ -84,6 +87,8 @@ PointTransaction / PointTransactionEntry / PointBalanceLot の 3 層構造でポ
 
 ```
 HTTP リクエスト
+    ↓
+HttpsRedirection
     ↓
 ForwardedHeaders ミドルウェア (リバースプロキシ対応)
     ↓
@@ -116,8 +121,8 @@ PostgreSQL
 
 ```
 IHostedService
-    ├─ AuctionTopUpService       (オークション補充・状態管理)
-    └─ AutoBidCoordinatorService (ボット入札キュー制御)
+    ├─ AuctionTopUpService       (開催中の商品数を保つための補充)
+    └─ AutoBidCoordinatorService (ボット入札・終了処理のワーカー管理)
 ```
 
 ### ファイル構成
@@ -152,10 +157,10 @@ CaliphAuctionBackend/
     ...
 
   Services/
-    Background/                  # IHostedService 実装
+    Background/                  # IHostedService 実装・設定オプションクラス
     Implementations/             # ドメインサービス (自動 DI 登録)
     Interfaces/                  # サービスインタフェース定義
-    Infrastructure/              # 設定オプションクラス群
+    Infrastructure/              # BotUserCache (ボット ユーザのキャッシュ)
 
   Dtos/                          # API 入出力 DTO
   Exceptions/                    # CaliphException サブクラス群
@@ -165,7 +170,9 @@ CaliphAuctionBackend/
     Attributes/                  # DI 自動登録属性
 
   Program.cs                     # エントリポイント・DI・パイプライン構成
-appsettings.json
+  appsettings.json               # 既定の設定値 (開発用)
+
+CaliphAuctionBackend.Tests/      # テスト
 ```
 
 ## セットアップ手順
@@ -190,25 +197,19 @@ docker run -d --name caliph-pg -p 5432:5432 \
   postgres:15
 ```
 
-### 3. 環境変数の設定
+### 3. 設定
 
-`appsettings.Development.json` を作成し、以下を設定してください:
+開発用の既定値が `CaliphAuctionBackend/appsettings.json` に入っているため、手順 2 のデータベースを使う場合はそのまま起動できます。
+
+値を変える場合は、同じフォルダに `appsettings.Development.json` を作成し、変えるキーだけを書きます。
 
 ```json
 {
   "ConnectionStrings": {
     "DefaultConnection": "Host=localhost;Database=caliph;Username=caliph;Password=caliph"
   },
-  "Jwt": {
-    "Key": "<32 文字以上の署名キー>",
-    "Issuer": "CaliphAuction",
-    "ExpireMinutes": 60
-  },
-  "ExternalPaymentJwt": {
-    "Key": "<外部決済用署名キー>"
-  },
   "Cors": {
-    "AllowedOrigins": [ "http://localhost:5173" ]
+    "AllowedOrigins": [ "http://localhost:8080" ]
   }
 }
 ```
@@ -221,13 +222,25 @@ dotnet ef database update \
   --project CaliphAuctionBackend/CaliphAuctionBackend.csproj
 ```
 
-### 5. 開発サーバの起動
+### 5. 初期データの投入
+
+カテゴリ・商品・ボット ユーザ・登録ボーナスのキャンペーン・ポイントプランを登録します。登録ボーナスは `Id` が 0 のキャンペーンに紐づくため、投入しないとユーザ登録に失敗します。
 
 ```bash
-dotnet run --project CaliphAuctionBackend/CaliphAuctionBackend.csproj
+git clone https://github.com/xm-i/CaliphAuctionAssets.git ../CaliphAuctionAssets
+docker exec -i caliph-pg psql -U caliph -d caliph < ../CaliphAuctionAssets/sql/init.sql
 ```
 
-デフォルトでは `https://localhost:5000` で起動します。OpenAPI ドキュメントは `https://localhost:5000/openapi/v1.json` で参照できます (Development のみ)。
+### 6. 開発サーバの起動
+
+```bash
+dotnet dev-certs https --trust
+dotnet run --project CaliphAuctionBackend/CaliphAuctionBackend.csproj --launch-profile https
+```
+
+`https://localhost:5000` と `http://localhost:5018` で起動します。フロントエンドの開発用設定は `https://localhost:5000` に接続します。`--launch-profile` を省略した場合は `http://localhost:5018` だけで起動します。
+
+OpenAPI ドキュメントは `/openapi/v1.json` で参照できます (Development のみ)。認証が必要なため、ログイン API で取得した JWT を `Authorization: Bearer <token>` で付けてください。
 
 ## テスト
 
@@ -250,10 +263,14 @@ PR と `master` への push では `.github/workflows/ci.yml` がビルドとテ
 | `Jwt:Issuer` | JWT 発行者名 |
 | `Jwt:ExpireMinutes` | JWT 有効期限 (分) |
 | `ExternalPaymentJwt:Key` | 外部決済連携用トークン署名キー |
+| `ExternalPaymentJwt:Issuer` | 外部決済連携用トークン発行者名 |
+| `ExternalPaymentJwt:ExpireMinutes` | 外部決済連携用トークン有効期限 (分) |
+| `Security:PasswordPepper` | パスワードハッシュに加えるペッパー。変更すると既存ユーザはログインできなくなる |
 | `Cors:AllowedOrigins` | 許可オリジン配列 (`AllowCredentials` のため `*` 不可) |
-| `Auction:ExtendThresholdSeconds` | 時間延長が発動する残り秒数閾値 |
-| `Auction:ExtendSeconds` | 延長秒数 |
-| `AutoBid:*` | 自動入札間隔・キュー制御設定 |
+| `Auction:MinimumEndTimeSeconds` | 入札後に確保する最低残り秒数。下回ると時間を延長する |
+| `Auction:ActiveTargetCount` | 同時に開催する商品数 |
+| `Auction:TopUpIntervalSeconds` | 商品の補充を確認する間隔 (秒) |
+| `AutoBid:DiscoveryIntervalSeconds` | ボット入札の対象商品を探す間隔 (秒) |
 | `Points:RegistrationBonus` | 登録時付与ポイント数 |
 
 ## マイグレーション
@@ -325,7 +342,7 @@ dotnet ef migrations script -o diff.sql
 | SignalR Hub | `Hubs/AuctionHub.cs` |
 | バックグラウンドサービス | `Services/Background/` |
 | セキュリティユーティリティ | `Utils/SecurityUtils.cs` |
-| 入札サービス | `Services/Implementations/BidService.cs` |
+| 入札サービス | `Services/Implementations/AuctionService.cs` |
 
 ## 問い合わせ
 改善提案 / バグ報告は Issue へ。重大なセキュリティ懸念は公開前に直接連絡してください。
