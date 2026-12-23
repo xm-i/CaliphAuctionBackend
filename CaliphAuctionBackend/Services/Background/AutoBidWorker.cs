@@ -15,9 +15,10 @@ namespace CaliphAuctionBackend.Services.Background;
 public class AutoBidWorker(
 	int auctionItemId,
 	IServiceScopeFactory scopeFactory,
+	BotParticipantStore botParticipants,
 	ILogger<AutoBidWorker> logger) {
-	private static readonly Dictionary<long, List<int>> _botUsersList = [];
 	private readonly int _auctionItemId = auctionItemId;
+	private readonly BotParticipantStore _botParticipants = botParticipants;
 	private readonly ILogger<AutoBidWorker> _logger = logger;
 	private readonly IServiceScopeFactory _scopeFactory = scopeFactory;
 
@@ -38,11 +39,13 @@ public class AutoBidWorker(
 
 			if (initial is null) {
 				this._logger.LogDebug("Item {ItemId} no longer exists. Stop worker.", this._auctionItemId);
+				this._botParticipants.Remove(this._auctionItemId);
 				return;
 			}
 
 			if (initial.Status != AuctionStatus.Active) {
 				this._logger.LogDebug("Item {ItemId} not active. Stop worker.", this._auctionItemId);
+				this._botParticipants.Remove(this._auctionItemId);
 				return;
 			}
 
@@ -127,7 +130,7 @@ public class AutoBidWorker(
 			await Task.Delay(delay, ct);
 		}
 
-		var nullableBotUserId = this.PickBotUser(initial);
+		var nullableBotUserId = this._botParticipants.Pick(this._auctionItemId, initial.CurrentHighestBidUserId);
 		if (nullableBotUserId is not { } botUserId) {
 			this._logger.LogWarning("No available bot users for Item {ItemId}", this._auctionItemId);
 			return;
@@ -141,85 +144,6 @@ public class AutoBidWorker(
 			this._logger.LogError(ex, "Unexpected error during autobid for Item {ItemId}", this._auctionItemId);
 		}
 	}
-
-	/// <summary>
-	///     BOTユーザーの選定
-	/// </summary>
-	/// <param name="item">オークション商品ID</param>
-	/// <returns>ユーザーID</returns>
-	private int? PickBotUser(AuctionItem item) {
-		if (!_botUsersList.ContainsKey(item.Id)) {
-			_botUsersList.Add(item.Id, []);
-		}
-
-		var botUsers = _botUsersList[item.Id];
-
-		var addProbabilityByBotUsersCount = new Dictionary<int, double> {
-			[0] = 1,
-			[1] = 0.2,
-			[2] = 0.2,
-			[3] = 0.07,
-			[4] = 0.03,
-			[5] = 0.01,
-			[6] = 0.01
-		};
-
-		var removeProbabilityByBotUsersCount = new Dictionary<int, double> {
-			[0] = 0,
-			[1] = 0,
-			[2] = 0.08,
-			[3] = 0.1,
-			[4] = 0.5,
-			[5] = 0.7,
-			[6] = 0.9
-		};
-
-		if (botUsers.Count == 1 && botUsers[0] == item.CurrentHighestBidUserId) {
-			// BOTユーザー数が1で、最高入札者がBOTならもう一人追加
-
-			var nullableBotUserId = BotUserCache.GetRandomBotUserId(item.CurrentHighestBidUserId);
-			if (nullableBotUserId is { } botUserId) {
-				botUsers.Add(botUserId);
-			}
-
-			return nullableBotUserId;
-		}
-
-		// 確率に基づき入札中BOTユーザーの増減
-		if (MathUtils.Chance(addProbabilityByBotUsersCount.GetValueOrDefault(botUsers.Count, 0))) {
-			// BOTユーザー追加
-
-			var nullableBotUserId = BotUserCache.GetRandomBotUserId(item.CurrentHighestBidUserId);
-			if (nullableBotUserId is { } botUserId) {
-				botUsers.Add(botUserId);
-			}
-
-			return nullableBotUserId;
-		}
-
-		if (MathUtils.Chance(removeProbabilityByBotUsersCount.GetValueOrDefault(botUsers.Count, 1))) {
-			var userId = GetRandomBotUserId(botUsers, item.CurrentHighestBidUserId);
-
-			// BOTユーザー削除
-			botUsers.RemoveAt(Random.Shared.Next(botUsers.Count));
-			return userId;
-		}
-
-		return GetRandomBotUserId(botUsers, item.CurrentHighestBidUserId);
-	}
-
-
-	/// <summary>
-	///     引数の配列からランダムにBOTユーザーを選定（除外指定可能）
-	/// </summary>
-	/// <param name="botUsers">BOTユーザーリスト</param>
-	/// <param name="excludeUserId">除外ID</param>
-	/// <returns></returns>
-	private static int GetRandomBotUserId(List<int> botUsers, int? excludeUserId) {
-		var filtered = botUsers.Where(id => id != excludeUserId).ToArray();
-		return filtered[Random.Shared.Next(filtered.Length)];
-	}
-
 
 	/// <summary>
 	///     終了処理
@@ -264,6 +188,7 @@ public class AutoBidWorker(
 
 		await db.SaveChangesAsync(ct);
 		await tx.CommitAsync(ct);
+		this._botParticipants.Remove(this._auctionItemId);
 
 		var dto = new AuctionClosedDto {
 			AuctionItemId = latest.Id,

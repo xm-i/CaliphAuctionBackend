@@ -33,21 +33,22 @@ public static class BotUserCache {
 		}
 	}
 
+	/// <summary>
+	///     BOT ユーザーを無作為に選ぶ。
+	/// </summary>
+	/// <param name="excludeUserId">除外するユーザー ID</param>
+	/// <returns>ユーザー ID。選べる BOT がいない場合は null</returns>
 	public static int? GetRandomBotUserId(int? excludeUserId = null) {
-		var local = _ids;
-		if (local.Length == 0) {
-			return null;
-		}
+		return GetRandomBotUserId(excludeUserId is { } userId ? new HashSet<int> { userId } : new HashSet<int>());
+	}
 
-		if (!excludeUserId.HasValue) {
-			return local[Random.Shared.Next(local.Length)];
-		}
-
-		var filtered = local.Where(id => id != excludeUserId.Value).ToArray();
-		if (filtered.Length == 0) {
-			return null;
-		}
-
-		return filtered[Random.Shared.Next(filtered.Length)];
+	/// <summary>
+	///     BOT ユーザーを無作為に選ぶ。
+	/// </summary>
+	/// <param name="excludeUserIds">除外するユーザー ID の集合</param>
+	/// <returns>ユーザー ID。選べる BOT がいない場合は null</returns>
+	public static int? GetRandomBotUserId(IReadOnlySet<int> excludeUserIds) {
+		var candidates = _ids.Where(id => !excludeUserIds.Contains(id)).ToArray();
+		return candidates.Length == 0 ? null : candidates[Random.Shared.Next(candidates.Length)];
 	}
 }
