@@ -16,6 +16,7 @@ public class AutoBidCoordinatorService(
 	IServiceScopeFactory scopeFactory,
 	ILogger<AutoBidCoordinatorService> logger,
 	IOptions<AutoBidOptions> options) : BackgroundService {
+	private readonly BotParticipantStore _botParticipants = new();
 	private readonly ILogger<AutoBidCoordinatorService> _logger = logger;
 	private readonly AutoBidOptions _options = options.Value;
 	private readonly IServiceScopeFactory _scopeFactory = scopeFactory;
@@ -78,7 +79,7 @@ public class AutoBidCoordinatorService(
 
 			var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
 			var workerLogger = scope.ServiceProvider.GetRequiredService<ILogger<AutoBidWorker>>();
-			var worker = new AutoBidWorker(itemId, this._scopeFactory, workerLogger);
+			var worker = new AutoBidWorker(itemId, this._scopeFactory, this._botParticipants, workerLogger);
 			var task = Task.Run(() => worker.RunAsync(linkedCts.Token), linkedCts.Token);
 			this._workers[itemId] = (linkedCts, task);
 
@@ -118,7 +119,7 @@ public class AutoBidCoordinatorService(
 
 		var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
 		var workerLogger = scope.ServiceProvider.GetRequiredService<ILogger<AutoBidWorker>>();
-		var worker = new AutoBidWorker(immediatelyBidTarget, this._scopeFactory, workerLogger);
+		var worker = new AutoBidWorker(immediatelyBidTarget, this._scopeFactory, this._botParticipants, workerLogger);
 		await worker.BotBidImmediatelyAsync(linkedCts.Token);
 	}
 }

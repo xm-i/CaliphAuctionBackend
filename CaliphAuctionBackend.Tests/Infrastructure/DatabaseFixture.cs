@@ -1,6 +1,7 @@
 using CaliphAuctionBackend.Data;
 using CaliphAuctionBackend.Models;
 using CaliphAuctionBackend.Services.Implementations;
+using CaliphAuctionBackend.Services.Infrastructure;
 using CaliphAuctionBackend.Services.Interfaces;
 using CaliphAuctionBackend.Utils;
 using Microsoft.EntityFrameworkCore;
@@ -15,6 +16,7 @@ namespace CaliphAuctionBackend.Tests.Infrastructure;
 public sealed class DatabaseFixture : IAsyncLifetime {
 	private const string DefaultConnectionString = "Host=localhost;Port=5432;Database=caliph_test;Username=caliph;Password=caliph";
 
+	private const int BotUserCount = 30;
 	private const string PasswordPepper = "test-pepper";
 
 	private readonly ServiceProvider _provider;
@@ -55,13 +57,19 @@ public sealed class DatabaseFixture : IAsyncLifetime {
 	}
 
 	/// <summary>
-	///     テスト用データベースを作り直し、マイグレーションを適用する。
+	///     テスト用データベースを作り直し、マイグレーションを適用して BOT ユーザーを登録する。
 	/// </summary>
 	public async ValueTask InitializeAsync() {
 		await using var scope = this.CreateScope();
 		var db = scope.ServiceProvider.GetRequiredService<CaliphDbContext>();
 		await db.Database.EnsureDeletedAsync();
 		await db.Database.MigrateAsync();
+
+		for (var i = 0; i < BotUserCount; i++) {
+			await this.AddUserAsync(true);
+		}
+
+		BotUserCache.Initialize(this._provider);
 	}
 
 	/// <summary>
