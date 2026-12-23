@@ -229,6 +229,18 @@ dotnet run --project CaliphAuctionBackend/CaliphAuctionBackend.csproj
 
 デフォルトでは `https://localhost:5000` で起動します。OpenAPI ドキュメントは `https://localhost:5000/openapi/v1.json` で参照できます (Development のみ)。
 
+## テスト
+
+テストは PostgreSQL に接続して実行します。「データベースの準備」で起動したコンテナをそのまま使えます。
+
+```bash
+dotnet test
+```
+
+テスト用データベース `caliph_test` は実行のたびに削除して作り直します。接続先は環境変数 `TEST_DB_CONNECTION` で変更できます。
+
+PR と `master` への push では `.github/workflows/ci.yml` がビルドとテストを実行します。
+
 ## 環境変数
 
 | キー | 説明 |
