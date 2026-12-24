@@ -295,8 +295,10 @@ dotnet ef migrations script -o diff.sql
 4. `app.tar.gz` を SSH / SCP 経由でサーバ上の一時ディレクトリへ転送し、`DEPLOY_PATH` に展開後に削除
 5. systemd ユニット (`caliph-backend.service`) を再起動
 
-必要 Secrets: `DB_CONNECTION`, `JWT_KEY`, `EXTERNAL_JWT_KEY`, `PASSWORD_PEPPER`, `SSH_KEY`
+必要 Secrets: `DB_CONNECTION`, `JWT_KEY`, `EXTERNAL_JWT_KEY`, `PASSWORD_PEPPER`, `SSH_KEY`, `DEPLOY_HOST`
 必要 Variables: `CORS_ALLOWED_ORIGINS`
+
+`DEPLOY_HOST` にはサーバーの IP アドレスを設定します。`caliphauction.com` は Cloudflare の IP に解決され、SSH では接続できません。
 
 ## セキュリティ上の注意
 
