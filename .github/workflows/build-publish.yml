@@ -37,7 +37,7 @@ jobs:
     environment: production
     env:
       DEPLOY_USER: deploy
-      DEPLOY_HOST: caliphauction.com
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
       DEPLOY_PATH: /opt/caliph-auction/backend
       DEPLOY_PORT: 30532
     steps:
@@ -110,10 +110,11 @@ jobs:
         run: |
           set -euo pipefail
           [ -n "${SSH_KEY:-}" ] || { echo 'Missing secret SSH_KEY' >&2; exit 1; }
+          [ -n "${DEPLOY_HOST:-}" ] || { echo 'Missing secret DEPLOY_HOST' >&2; exit 1; }
           install -d -m 700 ~/.ssh
           printf '%s\n' "$SSH_KEY" > ~/.ssh/id_rsa
           chmod 600 ~/.ssh/id_rsa
-          printf "Host target\n  HostName %s\n  User %s\n  Port %s\n  StrictHostKeyChecking accept-new\n" "$DEPLOY_HOST" "$DEPLOY_USER" "$DEPLOY_PORT" >> ~/.ssh/config
+          printf "Host target\n  HostName %s\n  User %s\n  Port %s\n  StrictHostKeyChecking accept-new\n  ConnectTimeout 15\n" "$DEPLOY_HOST" "$DEPLOY_USER" "$DEPLOY_PORT" >> ~/.ssh/config
           chmod 600 ~/.ssh/config
 
       - name: Upload & Deploy & Restart Service
@@ -129,5 +130,5 @@ jobs:
           scp -P "$DEPLOY_PORT" app.tar.gz "target:${remote_tmp_dir}/app.tar.gz"
           ssh target "sudo mkdir -p '$DEPLOY_PATH' && sudo tar -xzf '${remote_tmp_dir}/app.tar.gz' -C '$DEPLOY_PATH' && sudo systemctl restart caliph-backend.service"
 
-# Required secrets: DB_CONNECTION, JWT_KEY, EXTERNAL_JWT_KEY, PASSWORD_PEPPER, SSH_KEY
+# Required secrets: DB_CONNECTION, JWT_KEY, EXTERNAL_JWT_KEY, PASSWORD_PEPPER, SSH_KEY, DEPLOY_HOST
 # GitHub Environment variable: CORS_ALLOWED_ORIGINS
